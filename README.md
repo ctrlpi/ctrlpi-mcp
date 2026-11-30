@@ -1,7 +1,7 @@
 # ctrlPi MCP
 
 [![Platform: Cross-Platform](https://img.shields.io/badge/platform-Cross--Platform-006400.svg)](#requirements)
-[![Version 0.9.50](https://img.shields.io/badge/version-0.9.50-blue.svg)](https://github.com/ctrlpi/ctrlpi-mcp/tags)
+[![Version 0.9.52](https://img.shields.io/badge/version-0.9.52-blue.svg)](https://github.com/ctrlpi/ctrlpi-mcp/tags)
 [![Node 20+](https://img.shields.io/badge/node-20%2B-blue.svg)](https://nodejs.org/)
 [![Auth: Api-Key](https://img.shields.io/badge/auth-Api--Key-orange.svg)](#authentication)
 [![Agents: Pi, Pico & ESP32](https://img.shields.io/badge/agents-Pi%2C%20Pico%20%26%20ESP32-006400.svg)](#requirements)
@@ -10,76 +10,195 @@
 ![Status: Beta](https://img.shields.io/badge/status-Beta-red.svg)
 [![Build Status](https://github.com/ctrlpi/ctrlpi-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/ctrlpi/ctrlpi-mcp/actions)
 
-An MCP (Model Context Protocol) server that lets an AI agent (e.g. Claude Desktop) control one or more GPIO agents through an ordinary conversation, by calling their REST API over HTTP.
-
-Runs on a Mac, a Raspberry Pi, or any Linux box, secured with API key authentication, zero npm dependencies.
+An MCP (Model Context Protocol) server that lets an AI agent (e.g. Claude Desktop) control one or more GPIO agents through an ordinary conversation. It is a thin API proxy: every agent tool targets an agent and calls its REST API, forwarding that agent's own `Api-Key`. Two more tools read and write the config files of the ctrlPi smart home bridges on the same machine. Runs on a Mac, a Raspberry Pi, or any Linux box, secured with API key authentication, zero npm dependencies.
 
 > Looking for the GPIO servers themselves, or Apple HomeKit and Google Home? See the [Related projects](#related-projects) below.
 
-This app acts as a pure API proxy. It is a thin MCP front-end: every tool targets an agent and proxies the request to that agent's REST endpoints, forwarding that agent's own `Api-Key`.
+Runs on a Mac, a Raspberry Pi, or any Linux box, secured with API key authentication, zero npm dependencies.
 
 ```
-[MCP client: Claude Desktop / ctrlpi-remote]
-        │  MCP (STDIO or Streamable HTTP /mcp)
+Claude Desktop · ctrlpi-remote · any MCP client
+        │  MCP: STDIO or HTTP /mcp (:8315)
         ▼
-   [ctrlpi-mcp]
-        │  REST (GET/POST, Api-Key per agent)
-        ├──────────────→ [garage-pi  192.168.1.50:8314]   (pi-gpio-api)
-        └──────────────→ [shed-pico  192.168.1.51:8314]   (pico-gpio-api)
+  ctrlpi-mcp
+        │  REST + Api-Key
+        ▼
+  Pi · Pico W · ESP32 agents (:8314)
 ```
 
-## Requirements
+## Quick start
 
-**Node.js 20 or newer**, with `node` and `npx` on your PATH. If you do not have it, take the LTS build from [nodejs.org](https://nodejs.org/en/download). Nothing else is needed: the MCP protocol (JSON-RPC 2.0 over stdio or Streamable HTTP) is hand-rolled on Node built-ins, so the package has zero dependencies.
+Requires Node.js 20 or newer and at least one GPIO agent on your LAN ([`pi-gpio-api`](https://github.com/ctrlpi/pi-gpio-api), [`pico-gpio-api`](https://github.com/ctrlpi/pico-gpio-api) or [`esp32-gpio-api`](https://github.com/ctrlpi/esp32-gpio-api)).
 
-You also need at least one GPIO agent reachable on your LAN, a [`pi-gpio-api`](https://github.com/ctrlpi/pi-gpio-api) Pi, a [`pico-gpio-api`](https://github.com/ctrlpi/pico-gpio-api) Pico W, or an [`esp32-gpio-api`](https://github.com/ctrlpi/esp32-gpio-api) ESP32. This bridge acts strictly as a control plane to drive them remotely.
+In Claude Desktop, open **Plugins** in the sidebar, choose **Add > Add marketplace** and enter:
 
-## Quick start, nothing to install
+```
+ctrlpi/claude-plugins
+```
 
-In Claude Desktop, open **Plugins** in the sidebar, choose **Add > Add marketplace** and enter `ctrlpi/claude-plugins`. The marketplace appears as `ctrlpi`; install `ctrlpi-mcp` from it.
+The marketplace appears as `ctrlpi`; install `ctrlpi-mcp` from it. Then ask "What agents do I have?".
 
-Ask it what agents you have and it will call `mcp_agents_list`; from then on it can read pins, drive outputs, and configure the agents in plain conversation.
+The first launch finds your agents on the LAN by itself (see [Agent discovery](#agent-discovery)).
 
-The first launch sweeps your local /24 and writes every agent it finds to `~/.ctrlpi/agents-config.json`. By default, newly discovered agents are recorded using their shipped default keys. (When you run the server yourself, `--rotate-keys` generates and applies a new random key to each one; see [Run flags](#run-flags).)
+From source: `git clone https://github.com/ctrlpi/ctrlpi-mcp.git`, then `npm start` in the folder.
 
-The sweep repeats on every launch and every hour after it, which is what picks up an agent switched on later and repairs the address of one that took a new DHCP lease (a Pico nearly always does on reset). When you run the server yourself, `--no-scan` turns that off once your setup has settled; take it out again the day something moves.
+## Tools
 
-## Install
+Then just ask, for example:
 
-Install it properly when you want to own the process, or when **the bridge runs on a Pi** and has to be reachable from Claude Desktop and other clients on different machines. Under `npx` the server lives and dies with the client that started it and is refetched as needed; installed, it stays in one place and you start and stop it yourself.
+- "What agents do I have?"
+- "Turn on the garage relay for 5 seconds."
+- "Read the temperature sensor on the shed Pico."
+- "Which pins is garage-pi watching?"
 
-```bash
+Every tool except `mcp_agents_list` and the two bridge tools takes an `agent` argument naming an entry from the shared `~/.ctrlpi/agents-config.json`.
+
+**Agents and pins**
+
+| Tool | Description |
+|------|-------------|
+| `mcp_agents_list(rescan)` | List all configured agents with `name`, `ip`, `port`, `online` (live `/hello` probe), `type` (`pi` / `pico` / `esp32`), `version` (from `/config/read`) and `has_default_key` (still on the shipped agent key), plus `last_updated_at`: when the agent list was last saved, UTC `YYYY-MM-DD HH:MM:SS`. Unreachable agents are listed too, marked `online=false`. The LAN is swept automatically every hour to find new agents. Pass `rescan=true` to sweep it right now (it takes 10 seconds or more, so use it only when looking for new hardware). |
+| `mcp_gpio_read(agent, name_or_gpio)` | Read a pin by number or name. Pass `"all"` to read every configured pin. |
+| `mcp_gpio_write(agent, name_or_gpio, value, duration)` | Write `"0"`, `"1"`, `"on"`, `"off"` or `"toggle"`. Optional `duration` (seconds) pulses the pin and reverts it; a pin's configured `max` clamps that, and supplies it when no duration is given. |
+| `mcp_gpio_config(agent, gpio, name, type, init, pullup, max, reversed, watched, script)` | Configure a pin. Same fields as the agent's REST config endpoint, `script` included: a script from the agent's `scripts/` folder to run when the pin's value changes, `[on:\|off:]<file> [args]` (agent 0.9.50 or later; an empty string clears it). |
+| `mcp_gpio_watched(agent)` | List the GPIO pins that are currently being actively watched (emitting hardware interrupts/webhooks). |
+| `mcp_gpio_scan(agent)` | Scan every hardware pin (BCM 2-27 on a Pi, GP0-GP28 on a Pico, every usable pin of the chip on an ESP32). |
+
+**Sensors**
+
+| Tool | Description |
+|------|-------------|
+| `mcp_sensor_config(agent, name, script, remove)` | Configure a named sensor. `script` is `"<file> [args...]"`: a bare filename in the agent's `scripts/` folder, letters/digits-only args. A shell script on a Pi, a `.py` the agent execs in-process on a Pico or ESP32. Pass `remove=true` to delete it. |
+| `mcp_sensor_read(agent, name)` | Read one sensor by name, or every configured sensor merged into one object when `name` is omitted. |
+
+**Scripts**
+
+| Tool | Description |
+|------|-------------|
+| `mcp_script_list(agent)` | List the files in the agent's `scripts/` folder (`name`, `size`, `modified`), plus `write`: `enabled`, `default_key` (writes refused until the agent's key is changed) or `locked`. |
+| `mcp_script_read(agent, name)` | Read one file from `scripts/`. |
+| `mcp_script_write(agent, name, content, remove)` | Create or overwrite a file in `scripts/` (a bare filename of up to 32 characters), or delete it with `remove=true`. Refused while the agent has the default key or a `write.lock` file is there. Writing `write.lock` locks script writes, and this tool can't remove it; a script run with `mcp_script_run` can, as can a shell (Pi) or USB (Pico, ESP32). |
+| `mcp_script_run(agent, name, args)` | Run a file from `scripts/` and return `exit_code` and `output`: its stdout on a Pi (`.py` with Python, anything else with `sh`, 15 s limit), its `read(*args)` or `result` on a Pico or ESP32. Letters/digits-only args. Needs agents on 0.9.28 or later. |
+
+**Config**
+
+| Tool | Description |
+|------|-------------|
+| `mcp_config_read(agent)` | Read the agent's full config: `notifications`, `bridges`, `settings`, `sensors`, `gpios`, plus the live `agent` block. |
+| `mcp_config_write(agent, name, api_key, webhook_url, webhook_key, docs_enabled, logs_enabled, log_days)` | Update config fields, named ungrouped (the agent routes each into its group). Changing the agent's `api_key` takes effect immediately, and the bridge automatically updates its entry in the shared `agents-config.json` to match. |
+| `mcp_config_load(agent, config)` | Load a whole config onto the agent. Pass `{}` to reset it, keeping only its API key. |
+
+**Agent control**
+
+| Tool | Description |
+|------|-------------|
+| `mcp_agent_restart(agent, reboot)` | Restart the agent's process. `reboot=true` reboots the whole device instead (a Pi, Pico or ESP32; an agent running on a Mac restarts the process). |
+| `mcp_agent_upgrade(agent)` | Upgrade the agent to the latest release, then restart it. A Pi re-downloads the release and reinstalls dependencies; a Pico or ESP32 downloads the new files over WiFi and resets. |
+| `mcp_agent_logs(agent)` | Read the last 50 lines of the agent's log. |
+
+**Smart home bridges (on this machine)**
+
+| Tool | Description |
+|------|-------------|
+| `mcp_bridge_config_read(bridge, what)` | Read the config of a bridge on the machine this server runs on: `matter` (`ctrlpi-matter`) or `homebridge` (the ctrlPi entry of Homebridge's `config.json`). `what`: `config` (default) returns the config with every key masked as `********`, a `hash` for the write, the bridge's README link and how a change applies; `pairing` returns the pairing codes; `fields` returns the field reference for every device type. |
+| `mcp_bridge_config_write(bridge, config, hash)` | Replace the config (for Homebridge, only the ctrlPi entry) using the `hash` from the read; refused if the file changed since. Leave a masked key as `********` to keep it. The old file is kept as `<file>.bak`. Matter reloads by itself within about 20 seconds; Homebridge is never restarted, and the result says to restart it. |
+
+A file this server can't read or write (Homebridge's `/var/lib/homebridge/config.json` belongs to the `homebridge` user) answers with its owner, its mode and the user `ctrlpi-mcp` runs as.
+
+Tools return the agent's JSON response as text, or an `Error: ...` string flagged with `isError` when the agent is unknown, unreachable, or answers with an error status.
+
+## Install & run on a Raspberry Pi or another machine
+
+Use Streamable HTTP when the machine that can reach your agents is not the one running Claude, a Pi on the same LAN, say. Start it there:
+
+```sh
+npx ctrlpi-mcp --mcp http
+```
+
+Or install it, so it starts without fetching anything:
+
+```sh
 npm install ctrlpi-mcp
 cd node_modules/ctrlpi-mcp
 npm start -- --mcp http
 ```
 
-It listens on port **8315** on every interface, so any client on the LAN reaches it at `http://<host>:8315/mcp`. Set `mcp.api_key` before you expose it: HTTP mode is key-gated, and the first caller to connect with a key of its own claims it (see [Authentication](#authentication)). `--local` keeps the listener on loopback instead.
+An installed copy can be upgraded with `npm install ctrlpi-mcp@latest` in the same folder. The config lives in `~/.ctrlpi/`, so a reinstall keeps it.
 
-### Keep it running
+It listens on port **8315** on every interface, so any client on the LAN reaches it at `http://<host>:8315/mcp`. `--host 127.0.0.1` keeps the listener on loopback instead.
 
-HTTP mode is intended for continuous background execution; a stdio server is started and stopped by the client that owns it. To leave the HTTP transport running on a Pi without a terminal open, start it under [PM2](https://pm2.keymetrics.io):
+On the desktop, install `ctrlpi-remote` from the `ctrlpi/claude-plugins` marketplace, or add [ctrlpi-remote](https://github.com/ctrlpi/ctrlpi-remote) to any MCP client:
 
-```bash
-npm install -g pm2       # if you don't already have it
-pm2 startup              # no need to repeat if already done
-pm2 start server.js --name ctrlpi-mcp -- --mcp http
-pm2 save
+```json
+{
+  "mcpServers": {
+    "ctrlpi-mcp-remote": { "command": "npx", "args": ["-y", "ctrlpi-remote", "ctrlpi-mcp"] }
+  }
+}
 ```
 
-`--name ctrlpi-mcp` is not optional: PM2 would otherwise name the process after the script and call it `server`. `ctrlpi-mcp` is the name the rest of the ctrlPi tooling looks for when it manages this process. The `--` is not optional either, or PM2 reads `--http` as one of its own flags and starts nothing.
+ctrlpi-remote finds ctrlpi-mcp on your network and claims its key the first time. Nothing else to set.
 
-## Run
+Use the local plugin or the remote one, not both: they would control the same agents. To keep the local one, leave ctrlpi-mcp out of the remote one with `"targets"` in `~/.ctrlpi/remote-config.json`. Restart Claude Desktop after saving.
 
-Run it with `npm start` from the installation folder (`node_modules/ctrlpi-mcp`), passing flags after `--` (`npm start -- --mcp http`), or with `npx -y ctrlpi-mcp` and no install at all. The flags below are identical either way, and one given without a valid value (say `--port` with no number) stops the server with an error.
+To keep it running, start it under [PM2](https://pm2.keymetrics.io) from the installed folder (`node_modules/ctrlpi-mcp`):
+
+```sh
+pm2 start ctrlpi-mcp.js -- --mcp http && pm2 save
+```
+
+If you need to install PM2, use:
+
+```sh
+npm install -g pm2 && pm2 startup
+```
+
+> **Key, no TLS:** `/mcp` accepts only the claimed key, and the first caller to connect with a key of its own claims it, so claim it right after you start the server (see [Authentication](#authentication)). The HTTP transport speaks plain HTTP, so the key travels as plaintext: use a trusted LAN, do not expose port 8315 directly to the internet, and tunnel it if you need remote access. The key is exclusively read from the `Api-Key` header, which keeps it out of shell history and proxy logs.
+
+## Other clients
+
+**Claude Desktop, without the plugin.** Open Claude Desktop's **Settings → Developer → Edit Config**, which opens `~/Library/Application Support/Claude/claude_desktop_config.json` on macOS or the equivalent file on Windows or Linux, and add the server under `mcpServers`:
+
+```json
+{
+  "mcpServers": {
+    "ctrlpi": {
+      "command": "npx",
+      "args": ["-y", "ctrlpi-mcp"]
+    }
+  }
+}
+```
+
+Restart Claude Desktop and the tools are there.
+
+**Cursor.** Add the server under `mcpServers` in `~/.cursor/mcp.json` (or `.cursor/mcp.json` inside a project), with `npx` as the command and `-y ctrlpi-mcp` as its arguments; for a bridge in HTTP mode on another machine, use the `ctrlpi-remote` JSON under *Install & run on a Raspberry Pi or another machine*.
+
+**Claude Code.** Claude Code speaks both transports directly, so it can also skip `ctrlpi-remote`. Pick one.
+
+stdio, where Claude Code launches its own copy:
+
+```bash
+claude mcp add ctrlpi -- npx -y ctrlpi-mcp
+```
+
+Streamable HTTP, attaching to a bridge already running with `--mcp http`:
+
+```bash
+claude mcp add ctrlpi --transport http http://<host>:8315/mcp --header "Api-Key: your-mcp-key"
+```
+
+**Clients that only speak stdio.** Use [mcp-remote](https://github.com/geelen/mcp-remote) with `npx -y mcp-remote http://<host>:8315/mcp --allow-http --header "Api-Key:<your-mcp-key>"`. Unlike ctrlpi-remote, it does not find the server or claim its key for you.
+
+## Options
+
+Run it with `npx -y ctrlpi-mcp`, passing flags after the name (`npx ctrlpi-mcp --mcp http`), or from a clone with `npm start`, passing flags after `--` (`npm start -- --mcp http`). The flags below are identical either way, and one given without a valid value (say `--port` with no number) stops the server with an error.
 
 **stdio** is the default and communicates directly over standard input/output: the transport is the process's own stdin and stdout, and the client that launched it owns both. Everything the server would print goes to stderr instead, because stdout is the protocol channel. This is the mode Claude Desktop uses.
 
 **`--mcp http`** serves Streamable HTTP at `POST /mcp` on port **8315**, one above the agents' own 8314, for a client that cannot launch a local process or sits on another machine. It is a server: it stays up, holds a port, and requires `mcp.api_key` from every caller (see [Authentication](#authentication)).
 
 No environment variables are needed: everything is set with the flags below or in the config files.
-
-### Run flags
 
 | Flag&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; | Effect |
 |:---------------------|:-------|
@@ -92,51 +211,11 @@ No environment variables are needed: everything is set with the flags below or i
 | `--rescan <n>`       | Minutes between the automatic sweeps (default `60`). `0` turns them off, like `--no-scan`. |
 | `--config <folder>`  | Keep both config files in this folder instead of `~/.ctrlpi/`. |
 
-### Connect from Claude Desktop
+## Requirements
 
-For the ordinary case, where Claude Desktop launches the server itself over stdio, install the plugin as in [Quick start](#quick-start-nothing-to-install). If you installed it yourself instead, add it to Claude Desktop's config under `mcpServers` with `"command": "node", "args": ["<path>/node_modules/ctrlpi-mcp/server.js"]`.
-
-To use ctrlpi-mcp on a remote computer or Raspberry Pi, start it there in HTTP mode:
-
-```sh
-npx ctrlpi-mcp --mcp http
-```
-
-On the desktop, install `ctrlpi-mcp-remote` from the `ctrlpi/claude-plugins` marketplace, or add [ctrlpi-remote](https://github.com/ctrlpi/ctrlpi-remote) to any MCP client:
-
-```json
-{
-  "mcpServers": {
-    "ctrlpi-mcp-remote": { "command": "npx", "args": ["-y", "ctrlpi-remote", "ctrlpi-mcp"] }
-  }
-}
-```
-
-ctrlpi-remote finds ctrlpi-mcp on your network and claims its key the first time. Nothing else to set.
-
-Use the local plugin or the remote one, not both: they would control the same agents. Restart Claude Desktop after saving.
-
-You can also use it with [mcp-remote](https://github.com/geelen/mcp-remote) from any client that only speaks stdio: `npx -y mcp-remote http://<host>:8315/mcp --allow-http --header "Api-Key:<your-mcp-key>"`. Unlike ctrlpi-remote, it does not find the server or claim its key for you.
-
-### Connect from Cursor
-
-Add the server under `mcpServers` in `~/.cursor/mcp.json` (or `.cursor/mcp.json` inside a project), with `npx` as the command and `-y ctrlpi-mcp` as its arguments; for a bridge in HTTP mode on another machine, use the `ctrlpi-remote` JSON above.
-
-### Connect from Claude Code
-
-Claude Code speaks both transports directly, so it can also skip `ctrlpi-remote`. Pick one.
-
-**stdio**, where Claude Code launches its own copy:
-
-```bash
-claude mcp add ctrlpi -- npx -y ctrlpi-mcp
-```
-
-**Streamable HTTP**, attaching to a bridge already running with `--mcp http`:
-
-```bash
-claude mcp add ctrlpi --transport http http://<host>:8315/mcp --header "Api-Key: your-mcp-key"
-```
+- **Node.js 20 or newer**, with `node` and `npx` on your PATH (take the LTS build from [nodejs.org](https://nodejs.org/en/download) if you do not have it). Nothing else is needed: the MCP protocol (JSON-RPC 2.0 over stdio or Streamable HTTP) is hand-rolled on Node built-ins, so the package has zero dependencies.
+- macOS, Windows, Linux or Raspberry Pi OS.
+- **At least one GPIO agent** reachable on your LAN: a `pi-gpio-api` Pi, a `pico-gpio-api` Pico W, or an `esp32-gpio-api` ESP32. This bridge is a control plane that drives them remotely.
 
 ## Authentication
 
@@ -157,40 +236,14 @@ This is trust on first use, so the window is exactly as safe as your network dur
 
 `GET /hello` (no key) answers `{"service": "ctrlpi-mcp", "key": true|false}`; `key` is false while the server is still on the default. `POST /remote-config` with the current key and `{"api_key": "<new>"}` changes the key. [ctrlpi-remote](https://github.com/ctrlpi/ctrlpi-remote) uses both to reach a ctrlpi-mcp running on a Pi.
 
-> **No TLS.** The HTTP transport speaks plain HTTP, so `mcp.api_key` travels as plaintext. That's fine on a trusted LAN, but don't expose port 8315 directly to the internet. If you need remote access, tunnel it. `--local` keeps the listener on loopback. The key is exclusively read from the `Api-Key` header, keeping it out of shell history and proxy logs.
 
 A request from a web browser is accepted only from a `localhost` or IP-address page (its `Origin` header), so a web page cannot reach the bridge through a domain pointed at your network (DNS rebinding). MCP clients that are not browsers send no `Origin` and are unaffected.
 
-## Tools
-
-Every tool except `mcp_agents_list` takes an `agent` argument naming an entry from the shared `~/.ctrlpi/agents-config.json`.
-
-| Tool | Description |
-|------|-------------|
-| `mcp_agents_list(rescan)` | List all configured agents with `name`, `ip`, `port`, `online` (live `/hello` probe), `type` (`pi` / `pico` / `esp32`), `version` (from `/config/read`) and `has_default_key` (still on the shipped agent key), plus `last_updated_at`: when the agent list was last saved, UTC `YYYY-MM-DD HH:MM:SS`. Unreachable agents are listed too, marked `online=false`. The LAN is swept automatically every hour to find new agents. Pass `rescan=true` to sweep it right now (it takes 10 seconds or more, so use it only when looking for new hardware). |
-| `mcp_gpio_read(agent, name_or_gpio)` | Read a pin by number or name. Pass `"all"` to read every configured pin. |
-| `mcp_gpio_write(agent, name_or_gpio, value, duration)` | Write `"0"`, `"1"`, `"on"`, `"off"` or `"toggle"`. Optional `duration` (seconds) pulses the pin and reverts it; a pin's configured `max` clamps that, and supplies it when no duration is given. |
-| `mcp_gpio_config(agent, gpio, name, type, init, pullup, max, reversed, watched, script)` | Configure a pin. Same fields as the agent's REST config endpoint, `script` included: a script from the agent's `scripts/` folder to run when the pin's value changes, `[on:\|off:]<file> [args]` (agent 0.9.50 or later; an empty string clears it). |
-| `mcp_gpio_watched(agent)` | List the GPIO pins that are currently being actively watched (emitting hardware interrupts/webhooks). |
-| `mcp_gpio_scan(agent)` | Scan every hardware pin (BCM 2-27 on a Pi, GP0-GP28 on a Pico, every usable pin of the chip on an ESP32). |
-| `mcp_sensor_config(agent, name, script, remove)` | Configure a named sensor. `script` is `"<file> [args...]"`: a bare filename in the agent's `scripts/` folder, letters/digits-only args. A shell script on a Pi, a `.py` the agent execs in-process on a Pico or ESP32. Pass `remove=true` to delete it. |
-| `mcp_sensor_read(agent, name)` | Read one sensor by name, or every configured sensor merged into one object when `name` is omitted. |
-| `mcp_script_list(agent)` | List the files in the agent's `scripts/` folder (`name`, `size`, `modified`), plus `write`: `enabled`, `default_key` (writes refused until the agent's key is changed) or `locked`. |
-| `mcp_script_read(agent, name)` | Read one file from `scripts/`. |
-| `mcp_script_write(agent, name, content, remove)` | Create or overwrite a file in `scripts/` (a bare filename of up to 32 characters), or delete it with `remove=true`. Refused while the agent has the default key or a `write.lock` file is there. Writing `write.lock` locks script writes, and this tool can't remove it; a script run with `mcp_script_run` can, as can a shell (Pi) or USB (Pico, ESP32). |
-| `mcp_script_run(agent, name, args)` | Run a file from `scripts/` and return `exit_code` and `output`: its stdout on a Pi (`.py` with Python, anything else with `sh`, 15 s limit), its `read(*args)` or `result` on a Pico or ESP32. Letters/digits-only args. Needs agents on 0.9.28 or later. |
-| `mcp_config_read(agent)` | Read the agent's full config: `notifications`, `bridges`, `settings`, `sensors`, `gpios`, plus the live `agent` block. |
-| `mcp_config_write(agent, name, api_key, webhook_url, webhook_key, docs_enabled, logs_enabled, log_days)` | Update config fields, named ungrouped (the agent routes each into its group). Changing the agent's `api_key` takes effect immediately, and the bridge automatically updates its entry in the shared `agents-config.json` to match. |
-| `mcp_config_load(agent, config)` | Load a whole config onto the agent. Pass `{}` to reset it, keeping only its API key. |
-| `mcp_agent_restart(agent, reboot)` | Restart the agent's process. `reboot=true` reboots the whole device instead (a Pi, Pico or ESP32; an agent running on a Mac restarts the process). |
-| `mcp_agent_upgrade(agent)` | Upgrade the agent to the latest release, then restart it. A Pi re-downloads the release and reinstalls dependencies; a Pico or ESP32 downloads the new files over WiFi and resets. |
-| `mcp_agent_logs(agent)` | Read the last 50 lines of the agent's log. |
-
-Tools return the agent's JSON response as text, or an `Error: ...` string flagged with `isError` when the agent is unknown, unreachable, or answers with an error status.
+> **No TLS.** See the "Key, no TLS" warning under *Install & run on a Raspberry Pi or another machine*.
 
 ## Configuration
 
-> **Where the config lives:** in `~/.ctrlpi/`, always - never next to `server.js`, however you started it. Pass `--config <folder>` to keep both somewhere else; they are always named the same and always sit together.
+> **Where the config lives:** in `~/.ctrlpi/`, always - never next to `ctrlpi-mcp.js`, however you started it. Pass `--config <folder>` to keep both somewhere else; they are always named the same and always sit together.
 
 Two files. Neither ships with the package: the first run builds both from a LAN scan, so there is no template to copy.
 
@@ -232,9 +285,11 @@ When reading shared agents, `ctrlpi-mcp` also checks if `/var/lib/homebridge/ctr
 
 Both files are re-read on every tool call, so adding, removing or re-keying an agent by hand takes effect without a restart. The filter is applied only to what tools see: discovery always saves the full shared list, so narrowing it here strictly preserves other projects' agents in the shared list.
 
+The bridge tools also write, when asked, `matter-config.json` in the same folder and the ctrlPi entry of Homebridge's `config.json`, each with a `.bak` copy beside it.
+
 ## Agent discovery
 
-The agent list keeps itself current. **Every start sweeps the local /24, and so does every hour after that**, so an agent switched on later is picked up without anyone restarting anything. The sweep runs in the background, so the server answers at once; a tool that names an agent the sweep has not filed yet waits for it. `--no-scan` turns the automatic sweeps off.
+The agent list keeps itself current. **Every start sweeps the local /24, and so does every hour after that**, so an agent switched on later is picked up without anyone restarting anything. The sweep runs in the background, so the server answers at once; a tool that names an agent the sweep has not filed yet waits for it. The first launch writes every agent it finds to `~/.ctrlpi/agents-config.json`, recorded on its shipped default key unless you run with `--rotate-keys` (see [Options](#options)). Once your setup has settled, `--no-scan` turns the sweeps off; take it out again the day something moves.
 
 Each sweep is one scan feeding three passes, in this order:
 
@@ -276,9 +331,11 @@ ctrlpi-mcp is an inbound control plane only; it never receives the agents' webho
 - **[`pico-bay`](https://github.com/ctrlpi/pico-bay)**: Web app and MCP server for managing MicroPython and CircuitPython boards, such as the Raspberry Pi Pico and ESP32, over USB.
 - **[`pi-bay`](https://github.com/ctrlpi/pi-bay)**: A local web app and MCP server for Raspberry Pi boards over the network. Edit files, open a remote terminal, and manage your Pi remotely.
 
-## Testing
+## Tests
 
 The MCP server includes an integration test suite that runs against a mock agent. Note: running the tests requires Python 3 installed locally for the mock server (`mock_agent.py`).
+
+Run the test suite with:
 
 ```bash
 npm test

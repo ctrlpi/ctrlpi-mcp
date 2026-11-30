@@ -1,18 +1,20 @@
 {
   "name": "ctrlpi-mcp",
-  "version": "0.9.50",
+  "version": "0.9.52",
   "mcpName": "io.github.ctrlpi/ctrlpi-mcp",
   "description": "An MCP (Model Context Protocol) server that lets an AI agent (e.g. Claude Desktop) control one or more GPIO agents (pi-gpio-api on a Raspberry Pi, pico-gpio-api on a Pico W or Pico 2 W, esp32-gpio-api on an ESP32) by calling their REST API over HTTP.",
-  "main": "server.js",
+  "main": "ctrlpi-mcp.js",
   "files": [
-    "server.js"
+    "ctrlpi-mcp.js",
+    "server.js",
+    "bridge-fields.md"
   ],
   "bin": {
-    "ctrlpi-mcp": "server.js"
+    "ctrlpi-mcp": "ctrlpi-mcp.js"
   },
   "scripts": {
-    "start": "node server.js",
-    "run": "node server.js",
+    "start": "node ctrlpi-mcp.js",
+    "run": "node ctrlpi-mcp.js",
     "test": "node --test test/ctrlpi-mcp.test.js",
     "prepublishOnly": "npm test"
   },

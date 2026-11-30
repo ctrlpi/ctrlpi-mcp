@@ -9,7 +9,7 @@ const { after, before, describe, test } = require('node:test');
 const PROJECT_DIR = path.resolve(__dirname, '..');
 const TMP_CONFIG = path.join(__dirname, 'tmp-config');
 const AGENT_SCRIPT = path.join(PROJECT_DIR, 'mock_agent.py');
-const SERVER_SCRIPT = path.join(PROJECT_DIR, 'server.js');
+const SERVER_SCRIPT = path.join(PROJECT_DIR, 'ctrlpi-mcp.js');
 
 const HTTP_PORT = 18315;   // off the ctrlPi default ports, so a running bridge can't collide
 const AGENT1_PORT = 8081;
@@ -242,7 +242,7 @@ async function runTestSet(client) {
 
   test('every tool has a title and is either read-only or destructive', async () => {
     const tools = await client.listTools();
-    assert.equal(tools.length, 18);
+    assert.equal(tools.length, 20);
     for (const t of tools) {
       assert.ok(t.title, `${t.name} title`);
       const a = t.annotations || {};
@@ -252,7 +252,7 @@ async function runTestSet(client) {
     }
     const readOnly = tools.filter(t => t.annotations.readOnlyHint).map(t => t.name).sort();
     assert.deepEqual(readOnly, [
-      'mcp_agent_logs', 'mcp_agents_list', 'mcp_config_read', 'mcp_gpio_read', 'mcp_gpio_scan',
+      'mcp_agent_logs', 'mcp_agents_list', 'mcp_bridge_config_read', 'mcp_config_read', 'mcp_gpio_read', 'mcp_gpio_scan',
       'mcp_gpio_watched', 'mcp_script_list', 'mcp_script_read', 'mcp_sensor_read',
     ]);
   });
@@ -820,6 +820,167 @@ describe('Startup and shutdown', () => {
       assert.ok(Date.now() - t0 < 6000, 'three 3 s timeouts should overlap');
     } finally {
       client.stop();
+    }
+  });
+});
+
+describe('Bridge config files', () => {
+  const dir = path.join(__dirname, 'tmp-bridges');
+  const hbFile = path.join(dir, 'homebridge', 'config.json');
+  const client = new HttpClient({ port: HTTP_PORT + 7, config: dir, env: { MCP_HOMEBRIDGE_CONFIG: hbFile } });
+  const homekitFile = path.join(dir, 'homekit-config.json');
+  const read = async (args) => client.callTool('mcp_bridge_config_read', args);
+  const write = async (args) => client.callTool('mcp_bridge_config_write', args);
+  const homebridgeConfig = () => ({
+    bridge: { name: 'Homebridge 1A2B', username: '0E:11:22:33:44:55', port: 51826, pin: '031-45-154' },
+    platforms: [
+      { platform: 'config', name: 'Config', port: 8581, auth: 'form' },
+      { platform: 'ctrlPi', name: 'ctrlPi', devices: [{ name: 'Porch', accessory: 'lightbulb', agent: 'pi5', gpio: 17 }],
+        _bridge: { username: '0E:AA:BB:CC:DD:EE', port: 51900, pin: '111-22-333' } },
+    ],
+  });
+
+  before(async () => {
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.mkdirSync(path.dirname(hbFile), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'agents-config.json'), JSON.stringify({ agents: [] }));
+    fs.writeFileSync(path.join(dir, 'mcp-config.json'), JSON.stringify({ mcp: { api_key: MCP_KEY } }));
+    fs.writeFileSync(homekitFile, JSON.stringify({
+      name: 'Homekit', 'api-key': 'agent-secret', devices: [{ name: 'Lamp', device: 'lightbulb', gpio: 17 }],
+    }, null, 4));
+    fs.writeFileSync(path.join(dir, 'homekit.json'), JSON.stringify({ manualPairingCode: '111-22-333', qrPairingCode: 'X-HM://0024ABC' }));
+    fs.writeFileSync(hbFile, JSON.stringify(homebridgeConfig(), null, 4));
+    await client.start();
+  });
+
+  after(() => {
+    client.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  test('read masks the key and returns a hash, the readme and how it applies', async () => {
+    const data = parseToolResult(await read({ bridge: 'homekit' }));
+    assert.equal(data.exists, true);
+    assert.equal(data.path, homekitFile);
+    assert.equal(data.config['api-key'], '********');
+    assert.equal(data.config.devices[0].name, 'Lamp');
+    assert.match(data.hash, /^[0-9a-f]{16}$/);
+    assert.equal(data.readme, 'https://ctrlpi.com/readme/ctrlpi-homekit');
+    assert.match(data.applies, /20 s/);
+  });
+
+  test('a missing bridge file reads as not there yet', async () => {
+    const data = parseToolResult(await read({ bridge: 'matter' }));
+    assert.equal(data.exists, false);
+    assert.equal(data.config, null);
+  });
+
+  test('pairing reads the pairing codes', async () => {
+    const homekit = parseToolResult(await read({ bridge: 'homekit', what: 'pairing' }));
+    assert.deepEqual(homekit.pairing, { manualPairingCode: '111-22-333', qrPairingCode: 'X-HM://0024ABC' });
+    const matter = parseToolResult(await read({ bridge: 'matter', what: 'pairing' }));
+    assert.equal(matter.exists, false);
+    const hb = parseToolResult(await read({ bridge: 'homebridge', what: 'pairing' }));
+    assert.equal(hb.pairing.bridge.pin, '031-45-154');
+    assert.equal(hb.pairing.child_bridge.pin, '111-22-333');
+  });
+
+  test('fields returns the field reference', async () => {
+    const res = await read({ bridge: 'matter', what: 'fields' });
+    assert.ok(!res.isError);
+    assert.match(res.content[0].text, /# Bridge config fields/);
+    assert.match(res.content[0].text, /https:\/\/ctrlpi\.com\/readme\/ctrlpi-matter/);
+  });
+
+  test('a bad bridge or what is refused', async () => {
+    assert.equal((await read({ bridge: 'zigbee' })).isError, true);
+    assert.equal((await read({ bridge: 'homekit', what: 'everything' })).isError, true);
+  });
+
+  test('write needs the current hash', async () => {
+    const data = parseToolResult(await read({ bridge: 'homekit' }));
+    const none = await write({ bridge: 'homekit', config: data.config });
+    assert.equal(none.isError, true);
+    assert.match(none.content[0].text, /pass the hash/);
+    const stale = await write({ bridge: 'homekit', config: data.config, hash: '0000000000000000' });
+    assert.equal(stale.isError, true);
+    assert.match(stale.content[0].text, /changed since it was read/);
+  });
+
+  test('write keeps a masked key, stores numbers as text and saves a backup', async () => {
+    const before = fs.readFileSync(homekitFile, 'utf8');
+    const data = parseToolResult(await read({ bridge: 'homekit' }));
+    data.config.devices.push({ name: 4242, device: 'contact', gpio: 5, agent: 7 });
+    const res = parseToolResult(await write({ bridge: 'homekit', config: data.config, hash: data.hash }));
+    assert.equal(res.ok, true);
+    assert.equal(res.backup, homekitFile + '.bak');
+    assert.match(res.message, /^Saved\./);
+    const saved = JSON.parse(fs.readFileSync(homekitFile, 'utf8'));
+    assert.equal(saved['api-key'], 'agent-secret');
+    assert.equal(saved.devices[1].name, '4242');
+    assert.equal(saved.devices[1].agent, '7');
+    assert.equal(fs.readFileSync(homekitFile + '.bak', 'utf8'), before);
+    assert.equal(parseToolResult(await read({ bridge: 'homekit' })).hash, res.hash);
+  });
+
+  test('a mask with no stored key behind it is refused', async () => {
+    const res = await write({ bridge: 'matter', config: { 'api-key': '********', devices: [] } });
+    assert.equal(res.isError, true);
+    assert.match(res.content[0].text, /no key there to keep/);
+  });
+
+  test('write creates a missing bridge file without a hash', async () => {
+    const res = parseToolResult(await write({ bridge: 'matter', config: { name: 'Matter', devices: [] } }));
+    assert.equal(res.ok, true);
+    assert.equal(res.backup, null);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'matter-config.json'), 'utf8')), { name: 'Matter', devices: [] });
+  });
+
+  test('write checks the outline of the config', async () => {
+    for (const config of [{ devices: 'none' }, { devices: [1] }, { devices: [], 'webhook-port': 70000 }]) {
+      const res = await write({ bridge: 'matter', config });
+      assert.equal(res.isError, true, JSON.stringify(config));
+    }
+    const res = await write({ bridge: 'homebridge', config: { platform: 'other', devices: [] }, hash: 'x' });
+    assert.equal(res.isError, true);
+  });
+
+  test('homebridge reads and writes only the ctrlPi entry', async () => {
+    const data = parseToolResult(await read({ bridge: 'homebridge' }));
+    assert.equal(data.config.platform, 'ctrlPi');
+    assert.equal(data.config.auth, undefined);
+    assert.match(data.applies, /restart Homebridge/);
+    const { _bridge, ...entry } = data.config;   // sent back without the child bridge settings
+    entry.devices.push({ name: 'Gate', accessory: 'switch', agent: 'pi5', gpio: 27 });
+    const res = parseToolResult(await write({ bridge: 'homebridge', config: entry, hash: data.hash }));
+    assert.equal(res.ok, true);
+    assert.match(res.message, /restart Homebridge/);
+    const saved = JSON.parse(fs.readFileSync(hbFile, 'utf8'));
+    const original = homebridgeConfig();
+    assert.deepEqual(saved.bridge, original.bridge);
+    assert.deepEqual(saved.platforms[0], original.platforms[0]);
+    assert.equal(saved.platforms[1].devices.length, 2);
+    assert.deepEqual(saved.platforms[1]._bridge, original.platforms[1]._bridge);
+  });
+
+  test('an unreadable or unwritable file gets a clear permission message', { skip: process.getuid && process.getuid() === 0 }, async () => {
+    fs.chmodSync(hbFile, 0o000);
+    try {
+      const res = await read({ bridge: 'homebridge' });
+      assert.equal(res.isError, true);
+      assert.match(res.content[0].text, /permission denied reading .*config\.json: it belongs to .* \(mode 0000\)/);
+    } finally {
+      fs.chmodSync(hbFile, 0o644);
+    }
+    const data = parseToolResult(await read({ bridge: 'homebridge' }));
+    fs.rmSync(hbFile + '.bak', { force: true });
+    fs.chmodSync(path.dirname(hbFile), 0o555);   // the backup cannot be created
+    try {
+      const res = await write({ bridge: 'homebridge', config: data.config, hash: data.hash });
+      assert.equal(res.isError, true);
+      assert.match(res.content[0].text, /permission denied writing .*config\.json\.bak: its folder .* belongs to .* \(mode 0555\)/);
+    } finally {
+      fs.chmodSync(path.dirname(hbFile), 0o755);
     }
   });
 });
