@@ -50,8 +50,8 @@ before(async () => {
     mcp: { api_key: MCP_KEY }
   }));
 
-  agent1Proc = spawn('python3', [AGENT_SCRIPT, '--port', AGENT1_PORT, '--name', 'mock-pi', '--type', 'pi'], { stdio: 'ignore' });
-  agent2Proc = spawn('python3', [AGENT_SCRIPT, '--port', AGENT2_PORT, '--name', 'mock-pico', '--type', 'pico'], { stdio: 'ignore' });
+  agent1Proc = spawn(process.env.PYTHON || 'python3', [AGENT_SCRIPT, '--port', AGENT1_PORT, '--name', 'mock-pi', '--type', 'pi'], { stdio: 'ignore' });
+  agent2Proc = spawn(process.env.PYTHON || 'python3', [AGENT_SCRIPT, '--port', AGENT2_PORT, '--name', 'mock-pico', '--type', 'pico'], { stdio: 'ignore' });
 
   // Wait for both mock agents to be ready
   await Promise.all([
@@ -670,7 +670,7 @@ describe('Discovery', () => {
   let mocks = [];
 
   before(async () => {
-    mocks = [A, B].map(m => spawn('python3', [AGENT_SCRIPT, '--port', m.port, '--name', m.name, '--type', m.type], { stdio: 'ignore' }));
+    mocks = [A, B].map(m => spawn(process.env.PYTHON || 'python3', [AGENT_SCRIPT, '--port', m.port, '--name', m.name, '--type', m.type], { stdio: 'ignore' }));
     await Promise.all([waitForAgent(A.port), waitForAgent(B.port)]);
   });
 
@@ -963,7 +963,8 @@ describe('Bridge config files', () => {
     assert.deepEqual(saved.platforms[1]._bridge, original.platforms[1]._bridge);
   });
 
-  test('an unreadable or unwritable file gets a clear permission message', { skip: process.getuid && process.getuid() === 0 }, async () => {
+  // POSIX file modes: root ignores them, and Windows has none.
+  test('an unreadable or unwritable file gets a clear permission message', { skip: (process.getuid && process.getuid() === 0) || process.platform === 'win32' }, async () => {
     fs.chmodSync(hbFile, 0o000);
     try {
       const res = await read({ bridge: 'homebridge' });
