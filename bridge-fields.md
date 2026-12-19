@@ -29,6 +29,7 @@ Agents (`name`, `ip`, `port`, `api_key`) are never defined here: they live in th
 | `webhook-port` | number | Listener port (default `8317` matter, `8316` homekit). |
 | `webhook-host` | string | Address agents post events to (default: the LAN IP). |
 | `sensor-interval` | number | Default seconds between sensor polls (default `900`). |
+| `pin-check` | number | Minutes between reads of every watched pin, so a missed event still shows (default `10`, `0` off, up to `1440`). |
 
 `homebridge` (the platform entry):
 
@@ -39,6 +40,7 @@ Agents (`name`, `ip`, `port`, `api_key`) are never defined here: they live in th
 | `devices` | `[]` | The devices, see below. |
 | `agents` | no filter | `{ "mode": "none" \| "whitelist" \| "blacklist", "list": "pi5, shed" }`. |
 | `rescan` | `60` | Minutes between agent sweeps, `0` off. |
+| `pinCheck` | `10` | Minutes between reads of every watched pin, so a missed event still shows; `0` off, up to `1440`. |
 | `sharedConfigPath` | `/home/pi/.ctrlpi/agents-config.json` | The shared agent list, read only. |
 | `localConfigPath`, `webhookPort` | storage folder, `8318` | JSON only, rarely changed. |
 | `_bridge` | none | Homebridge's child bridge settings. Kept as it is when a write leaves it out. |

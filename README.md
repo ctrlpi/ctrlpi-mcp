@@ -1,7 +1,7 @@
 # ctrlPi MCP
 
 [![Platform: Cross-Platform](https://img.shields.io/badge/platform-Cross--Platform-006400.svg)](#requirements)
-[![Version 0.9.52](https://img.shields.io/badge/version-0.9.52-blue.svg)](https://github.com/ctrlpi/ctrlpi-mcp/tags)
+[![Version 0.9.71](https://img.shields.io/badge/version-0.9.71-blue.svg)](https://github.com/ctrlpi/ctrlpi-mcp/tags)
 [![Node 20+](https://img.shields.io/badge/node-20%2B-blue.svg)](https://nodejs.org/)
 [![Auth: Api-Key](https://img.shields.io/badge/auth-Api--Key-orange.svg)](#authentication)
 [![Agents: Pi, Pico & ESP32](https://img.shields.io/badge/agents-Pi%2C%20Pico%20%26%20ESP32-006400.svg)](#requirements)
@@ -78,14 +78,14 @@ Every tool except `mcp_agents_list` and the two bridge tools takes an `agent` ar
 | `mcp_script_list(agent)` | List the files in the agent's `scripts/` folder (`name`, `size`, `modified`), plus `write`: `enabled`, `default_key` (writes refused until the agent's key is changed) or `locked`. |
 | `mcp_script_read(agent, name)` | Read one file from `scripts/`. |
 | `mcp_script_write(agent, name, content, remove)` | Create or overwrite a file in `scripts/` (a bare filename of up to 32 characters), or delete it with `remove=true`. Refused while the agent has the default key or a `write.lock` file is there. Writing `write.lock` locks script writes, and this tool can't remove it; a script run with `mcp_script_run` can, as can a shell (Pi) or USB (Pico, ESP32). |
-| `mcp_script_run(agent, name, args)` | Run a file from `scripts/` and return `exit_code` and `output`: its stdout on a Pi (`.py` with Python, anything else with `sh`, 15 s limit), its `read(*args)` or `result` on a Pico or ESP32. Letters/digits-only args. Needs agents on 0.9.28 or later. |
+| `mcp_script_run(agent, name, args)` | Run a file from `scripts/` and return `exit_code` and `output`: its stdout on a Pi (`.py` with Python, anything else with `sh`, killed past the agent's `script_timeout`, 20 s by default), its `read(*args)` or `result` on a Pico or ESP32. On a Pico or ESP32 a run past `script_timeout` resets the board (agents 0.9.70 or later). Letters/digits-only args. Needs agents on 0.9.28 or later. |
 
 **Config**
 
 | Tool | Description |
 |------|-------------|
 | `mcp_config_read(agent)` | Read the agent's full config: `notifications`, `bridges`, `settings`, `sensors`, `gpios`, plus the live `agent` block. |
-| `mcp_config_write(agent, name, api_key, webhook_url, webhook_key, docs_enabled, logs_enabled, log_days)` | Update config fields, named ungrouped (the agent routes each into its group). Changing the agent's `api_key` takes effect immediately, and the bridge automatically updates its entry in the shared `agents-config.json` to match. |
+| `mcp_config_write(agent, name, api_key, webhook_url, webhook_key, docs_enabled, logs_enabled, log_days, script_timeout)` | Update config fields, named ungrouped (the agent routes each into its group). `script_timeout` (agents 0.9.70 or later) sets how many seconds a script may run (`0`-`600`, default `20`, `0` = no limit). Changing the agent's `api_key` takes effect immediately, and the bridge automatically updates its entry in the shared `agents-config.json` to match. |
 | `mcp_config_load(agent, config)` | Load a whole config onto the agent. Pass `{}` to reset it, keeping only its API key. |
 
 **Agent control**

@@ -1348,9 +1348,11 @@ const TOOLS = [
     description:
       "Run a file from `agent`'s scripts/ folder and return {name, exit_code, output}. On a " +
       "Raspberry Pi a .py runs with the agent's Python and anything else with `sh`; output is its " +
-      "stdout (first 2 KB) and a run over 15 s is killed. On a Pico or ESP32 the file is exec'd " +
+      "stdout (first 2 KB) and a run past the agent's settings.script_timeout (default 20 s) is " +
+      "killed. On a Pico or ESP32 the file is exec'd " +
       "in-process: output is what its read(*args) returns, or its `result`, and exit_code is 1 if it " +
-      "raised. `args` are letters and digits only.",
+      "raised; a run past script_timeout resets the board (agents 0.9.70+), so the call gets no answer. " +
+      "`args` are letters and digits only.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1374,7 +1376,7 @@ const TOOLS = [
       "Read `agent`'s global application configuration (`agent` is a name from mcp_agents_list), " +
       "grouped: `notifications` (`webhook` " +
       "+ `webhook_key`), `bridges` (matter/homekit/homebridge callbacks), `settings` (docs_enabled, logs_enabled, " +
-      "log_days), `sensors`, and configured pins (`gpios`). The `agent` block (platform, os, " +
+      "log_days, script_timeout), `sensors`, and configured pins (`gpios`). The `agent` block (platform, os, " +
       "ip, cpu_temperature, version) is computed live on every read and is not stored. " +
       "Change the name, key, webhook and settings with mcp_config_write; mcp_config_load replaces " +
       "the whole config.",
@@ -1395,10 +1397,12 @@ const TOOLS = [
     description:
       "Update `agent`'s global configuration dynamically. These are the ungrouped (root) " +
       "field names; the agent routes each into its group (webhook_url -> notifications.webhook, " +
-      "webhook_key -> notifications.webhook_key, docs_enabled/logs_enabled/log_days -> " +
+      "webhook_key -> notifications.webhook_key, docs_enabled/logs_enabled/log_days/script_timeout -> " +
       "settings), so a read afterwards " +
       "shows them nested. log_days controls how long log entries are kept (0-30, clamped; 0 " +
-      "clears the log immediately and keeps only the last hour). docs_enabled is Pi-only. " +
+      "clears the log immediately and keeps only the last hour). script_timeout is the seconds a " +
+      "script may run (agents 0.9.70+; 0-600, clamped; default 20; 0 = no limit): a Pi kills the " +
+      "script, a Pico or ESP32 resets the board. docs_enabled is Pi-only. " +
       "Changing api_key changes the agent's authentication key immediately, and also updates " +
       "the local agents-config.json file to match automatically.",
     inputSchema: {
@@ -1412,10 +1416,11 @@ const TOOLS = [
         docs_enabled: { type: "boolean" },
         logs_enabled: { type: "boolean" },
         log_days: { type: "number" },
+        script_timeout: { type: "number" },
       },
       required: ["agent"],
     },
-    handler: async ({ agent, name, api_key, webhook_url, webhook_key, docs_enabled, logs_enabled, log_days }) => {
+    handler: async ({ agent, name, api_key, webhook_url, webhook_key, docs_enabled, logs_enabled, log_days, script_timeout }) => {
       const body = {};
       if (name !== undefined) body.name = asText(name);
       if (api_key !== undefined) body.api_key = asText(api_key);
@@ -1424,6 +1429,7 @@ const TOOLS = [
       if (docs_enabled !== undefined) body.docs_enabled = docs_enabled;
       if (logs_enabled !== undefined) body.logs_enabled = logs_enabled;
       if (log_days !== undefined) body.log_days = log_days;
+      if (script_timeout !== undefined) body.script_timeout = script_timeout;
       const [result, err] = await callAgent(agent, "POST", "/config/update", body);
       if (!err) await syncAgentEntry(agent, { name: body.name, api_key: body.api_key });
       return toolResult(result, err);
